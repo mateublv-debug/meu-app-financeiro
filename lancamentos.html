@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lançamentos Financeiros</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot, collection, query, where, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the Canvas environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId;
+
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        auth = getAuth(app);
+
+        // UI elements
+        const form = document.getElementById('lancamento-form');
+        const descricaoInput = document.getElementById('descricao');
+        const valorInput = document.getElementById('valor');
+        const tipoInput = document.getElementById('tipo');
+        const listaLancamentos = document.getElementById('lista-lancamentos');
+        const totalizador = document.getElementById('totalizador');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const userStatus = document.getElementById('user-status');
+        const messageBox = document.getElementById('message-box');
+        const messageText = document.getElementById('message-text');
+        const messageClose = document.getElementById('message-close');
+
+        let isEditMode = false;
+        let docToEdit = null;
+        let unsubscribe;
+
+        function showMessage(text) {
+            messageText.textContent = text;
+            messageBox.classList.remove('hidden');
+        }
+
+        messageClose.addEventListener('click', () => {
+            messageBox.classList.add('hidden');
+        });
+
+        // Initialize Firebase Authentication and Firestore listener
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                userId = user.uid;
+                userStatus.textContent = `ID do Usuário: ${userId}`;
+                console.log("Usuário autenticado:", userId);
+                loadingIndicator.classList.add('hidden');
+                // Start listening to the database after successful auth
+                startDataListener();
+            } else {
+                console.log("Nenhum usuário logado. Tentando login anônimo ou com token.");
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            }
+        });
+
+        function startDataListener() {
+            if (unsubscribe) {
+                unsubscribe();
+            }
+            const collectionPath = `/artifacts/${appId}/users/${userId}/lancamentos`;
+            const q = collection(db, collectionPath);
+
+            unsubscribe = onSnapshot(q, (querySnapshot) => {
+                const lancamentos = [];
+                querySnapshot.forEach((doc) => {
+                    const data = doc.data();
+                    lancamentos.push({ id: doc.id, ...data });
+                });
+                renderizarLancamentos(lancamentos);
+                calcularTotal(lancamentos);
+            }, (error) => {
+                console.error("Erro ao carregar dados do Firestore:", error);
+                showMessage("Erro ao carregar os dados. Verifique a conexão.");
+            });
+        }
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const descricao = descricaoInput.value.trim();
+            const valor = parseFloat(valorInput.value);
+            const tipo = tipoInput.value;
+
+            if (descricao === '' || isNaN(valor)) {
+                showMessage('Por favor, preencha todos os campos corretamente.');
+                return;
+            }
+
+            const novoLancamento = {
+                descricao,
+                valor,
+                tipo,
+                timestamp: Date.now()
+            };
+
+            loadingIndicator.classList.remove('hidden');
+            try {
+                const collectionPath = `/artifacts/${appId}/users/${userId}/lancamentos`;
+                if (isEditMode) {
+                    await setDoc(doc(db, collectionPath, docToEdit.id), novoLancamento, { merge: true });
+                    isEditMode = false;
+                    form.querySelector('button').textContent = 'Adicionar Lançamento';
+                } else {
+                    await addDoc(collection(db, collectionPath), novoLancamento);
+                }
+                form.reset();
+            } catch (error) {
+                console.error("Erro ao salvar o lançamento:", error);
+                showMessage("Erro ao salvar o lançamento. Tente novamente.");
+            } finally {
+                loadingIndicator.classList.add('hidden');
+            }
+        });
+
+        async function deletarLancamento(id) {
+            loadingIndicator.classList.remove('hidden');
+            try {
+                const collectionPath = `/artifacts/${appId}/users/${userId}/lancamentos`;
+                await deleteDoc(doc(db, collectionPath, id));
+            } catch (error) {
+                console.error("Erro ao deletar o lançamento:", error);
+                showMessage("Erro ao deletar o lançamento. Tente novamente.");
+            } finally {
+                loadingIndicator.classList.add('hidden');
+            }
+        }
+
+        function editarLancamento(lancamento) {
+            descricaoInput.value = lancamento.descricao;
+            valorInput.value = lancamento.valor;
+            tipoInput.value = lancamento.tipo;
+            isEditMode = true;
+            docToEdit = lancamento;
+            form.querySelector('button').textContent = 'Salvar Edição';
+        }
+
+        function renderizarLancamentos(lancamentos) {
+            listaLancamentos.innerHTML = '';
+            lancamentos.sort((a, b) => b.timestamp - a.timestamp);
+            lancamentos.forEach(item => {
+                const li = document.createElement('li');
+                li.className = `flex justify-between items-center p-4 my-2 rounded-lg shadow-sm ${item.tipo === 'receita' ? 'bg-green-100 border-l-4 border-green-500' : 'bg-red-100 border-l-4 border-red-500'}`;
+
+                const valorFormatado = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(item.valor);
+
+                li.innerHTML = `
+                    <div>
+                        <p class="font-semibold text-gray-800">${item.descricao}</p>
+                        <p class="text-sm text-gray-600">${item.tipo === 'receita' ? 'Receita' : 'Despesa'}: <span class="font-bold">${valorFormatado}</span></p>
+                    </div>
+                    <div class="flex space-x-2">
+                        <button class="editar-btn p-2 rounded-full hover:bg-gray-200 transition-colors duration-200" data-id="${item.id}">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-blue-500" viewBox="0 0 20 20" fill="currentColor">
+                                <path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zm-7.586 7.586a1 1 0 00-2.828 2.828l-.793.793 2.828 2.828.793-.793a1 1 0 00-2.828-2.828L5.586 11.586zM4.586 16.586a2 2 0 112.828 2.828l-8 8a2 2 0 01-2.828-2.828l8-8z" />
+                                <path fill-rule="evenodd" d="M4.586 16.586a2 2 0 112.828 2.828l-8 8a2 2 0 01-2.828-2.828l8-8z" clip-rule="evenodd" />
+                            </svg>
+                        </button>
+                        <button class="deletar-btn p-2 rounded-full hover:bg-gray-200 transition-colors duration-200" data-id="${item.id}">
+                            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-red-500" viewBox="0 0 20 20" fill="currentColor">
+                                <path fill-rule="evenodd" d="M9 2a1 1 0 00-1 1v1H5a1 1 0 000 2h1v12a2 2 0 002 2h4a2 2 0 002-2V6h1a1 1 0 100-2h-3V3a1 1 0 00-1-1H9zm1 14a1 1 0 100-2 1 1 0 000 2zm3-4a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
+                            </svg>
+                        </button>
+                    </div>
+                `;
+                listaLancamentos.appendChild(li);
+
+                // Add event listeners for the new buttons
+                li.querySelector('.editar-btn').addEventListener('click', () => editarLancamento(item));
+                li.querySelector('.deletar-btn').addEventListener('click', () => deletarLancamento(item.id));
+            });
+        }
+
+        function calcularTotal(lancamentos) {
+            let total = 0;
+            lancamentos.forEach(item => {
+                if (item.tipo === 'receita') {
+                    total += item.valor;
+                } else {
+                    total -= item.valor;
+                }
+            });
+
+            totalizador.textContent = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(total);
+            totalizador.className = `font-bold text-2xl ${total >= 0 ? 'text-green-600' : 'text-red-600'}`;
+        }
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen p-4 flex flex-col items-center">
+    <div class="max-w-xl w-full">
+        <div id="message-box" class="hidden bg-red-500 text-white p-4 rounded-lg shadow-md mb-4 flex items-center justify-between">
+            <span id="message-text"></span>
+            <button id="message-close" class="text-white font-bold">&times;</button>
+        </div>
+
+        <div id="loading-indicator" class="hidden fixed inset-0 flex items-center justify-center bg-gray-500 bg-opacity-75 z-50">
+            <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-white"></div>
+        </div>
+
+        <h1 class="text-3xl font-bold text-center text-gray-800 mb-6">Controle Financeiro</h1>
+        <div class="bg-white rounded-2xl shadow-xl p-6 mb-6">
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">Total Atual</h2>
+            <p id="totalizador" class="text-center font-bold text-4xl text-green-600">R$ 0,00</p>
+        </div>
+        <div class="bg-white rounded-2xl shadow-xl p-6 mb-6">
+            <form id="lancamento-form" class="space-y-4">
+                <div>
+                    <label for="descricao" class="block text-sm font-medium text-gray-700">Descrição</label>
+                    <input type="text" id="descricao" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm" placeholder="Ex: Salário, Aluguel, Compras">
+                </div>
+                <div>
+                    <label for="valor" class="block text-sm font-medium text-gray-700">Valor</label>
+                    <input type="number" step="0.01" id="valor" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm" placeholder="R$ 0,00">
+                </div>
+                <div>
+                    <label for="tipo" class="block text-sm font-medium text-gray-700">Tipo</label>
+                    <select id="tipo" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                        <option value="receita">Receita</option>
+                        <option value="despesa">Despesa</option>
+                    </select>
+                </div>
+                <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-md shadow-sm transition-colors duration-200">
+                    Adicionar Lançamento
+                </button>
+            </form>
+        </div>
+        <div class="bg-white rounded-2xl shadow-xl p-6">
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">Histórico de Lançamentos</h2>
+            <ul id="lista-lancamentos" class="space-y-4">
+                <!-- Items will be rendered here -->
+            </ul>
+        </div>
+        <div class="mt-6 text-center text-gray-500 text-xs">
+            <p id="user-status">Conectando...</p>
+        </div>
+    </div>
+</body>
+</html>
